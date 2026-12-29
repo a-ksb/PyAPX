@@ -260,6 +260,24 @@ def read_wl_setting():
         apx_print(f"Error reading WL setting: {e}")
         return 1  # Default value
 
+def read_pc_setting():
+    """
+    Read pair-correlation (PC) encoding setting from apx.in
+
+    Returns:
+        int: Number of graph-distance pair shells (PC_SHELLS card, default 1)
+    """
+    try:
+        value = read_card_value("apx.in", "PC_SHELLS")
+        pc_shells = int(value) if value else 1
+        if pc_shells < 1:
+            apx_print("PC_SHELLS must be >= 1, falling back to default (1)")
+            return 1
+        return pc_shells
+    except Exception as e:
+        apx_print(f"Error reading PC setting: {e}")
+        return 1  # Default value
+
 def read_encoding_setting():
     """
     Read encoding setting from apx.in

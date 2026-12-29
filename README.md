@@ -79,12 +79,13 @@ As an energy evaluator, you can also specify user-defined functions instead of D
 
 ```ini
 # settings for encoding
-ENCODE_TYPE = NAmod    # encoding method: "OH", "NA", "NAmod" or "WL"
+ENCODE_TYPE = NAmod    # encoding method: "OH", "NA", "NAmod", "WL" or "PC"
 WEIGHT = 0.3    # parameter for "NA" and "NAmod"
 # WL_H = 2    # parameter for "WL" (number of refinement iterations, default 1)
+# PC_SHELLS = 1    # parameter for "PC" (number of pair shells, default 1)
 ```
 
-You can choose from the following encoding methods: one-hot (OH) encoding, neighbor-atom (NA) encoding, modified neighbor-atom (NAmod) encoding, and Weisfeiler-Lehman (WL) encoding. For details, please refer to the articles <sup>[1,2]</sup>.
+You can choose from the following encoding methods: one-hot (OH) encoding, neighbor-atom (NA) encoding, modified neighbor-atom (NAmod) encoding, Weisfeiler-Lehman (WL) encoding, and pair-correlation (PC) encoding. For details, please refer to the articles <sup>[1,2]</sup>.
 
 ```ini
 # settings for physbo
@@ -96,7 +97,7 @@ NUM_RAND_BASIS = 3000    # the number of basis functions
 You can choose from the following acquisition functions: Thompson Sampling (TS), Expected Improvement (EI), and Probability of Improvement (PI). For details, please refer to the [PHYSBO documentation](https://issp-center-dev.github.io/PHYSBO/manual/master/en/index.html).
 
 ```ini
-# settings for "NA", "NAmod", "WL"
+# settings for "NA", "NAmod", "WL", "PC"
 NEIGHBOR_SITES
 10   12   18    # site_1's neighbors are site_10, site_12 and site_18
 10   11   16    # site_2's neighbors are site_10, site_11 and site_16
@@ -106,7 +107,7 @@ NEIGHBOR_SITES
       .
 ```
 
-When using NA, NAmod or WL encoding, list the neighboring sites in order from site_1 to define the site network.
+When using NA, NAmod, WL or PC encoding, list the neighboring sites in order from site_1 to define the site network.
 
 In `qe_template.in`, users need to include atomic coordinates in the [Quantum ESPRESSO input file](https://www.quantum-espresso.org/Doc/INPUT_PW.html) as follows:
 

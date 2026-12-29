@@ -12,7 +12,7 @@ def run_encoding():
     Returns:
         bool: True if successful, False otherwise
     """
-    from .utils import apx_print, read_encode_type_setting, read_dimension_reduction_setting, read_wl_setting
+    from .utils import apx_print, read_encode_type_setting, read_dimension_reduction_setting, read_wl_setting, read_pc_setting
 
     print("")
     apx_print("=== Executing ENCODING ===")
@@ -20,11 +20,14 @@ def run_encoding():
     # Read encoding and dimension reduction settings
     encode_type, weight = read_encode_type_setting()
     wl_h = read_wl_setting()
+    pc_shells = read_pc_setting()
     use_dimension_reduction, reduction_method, reduction_params = read_dimension_reduction_setting()
     
     apx_print(f"Encode type: {encode_type}")
     if encode_type == "WL":
         apx_print(f"WL iterations (WL_H): {wl_h}")
+    elif encode_type == "PC":
+        apx_print(f"Pair-correlation shells (PC_SHELLS): {pc_shells}")
     else:
         apx_print(f"Weight: {weight}")
     apx_print(f"Use dimension reduction: {use_dimension_reduction}")
@@ -43,7 +46,7 @@ def run_encoding():
             os.remove(cache_file)
             apx_print(f"Removed existing cache file: {cache_file}")
 
-        result = encode_options(encode=encode_type, weight=weight, wl_h=wl_h,
+        result = encode_options(encode=encode_type, weight=weight, wl_h=wl_h, pc_shells=pc_shells,
                              use_dimension_reduction=use_dimension_reduction,
                              reduction_method=reduction_method,
                              reduction_params=reduction_params)

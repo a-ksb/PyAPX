@@ -85,19 +85,27 @@ try:
 except ImportError:
     TORCH_AVAILABLE = False
 
-def encode_options(encode="OH", weight=0, wl_h=1, use_dimension_reduction=False, reduction_method=None, reduction_params=None):
+def encode_options(encode="OH", weight=0, wl_h=1, pc_shells=1, use_dimension_reduction=False, reduction_method=None, reduction_params=None):
     """
     Perform feature encoding for atomic configurations
     
     Parameters:
-    - encode (str): Encoding method ('OH', 'NA', 'NAmod', or 'WL').
+    - encode (str): Encoding method ('OH', 'NA', 'NAmod', 'WL', or 'PC').
       - 'OH': One-hot encoding.
       - 'NA': Neighbor atom encoding.
       - 'NAmod': Modified neighbor atom encoding.
       - 'WL': Weisfeiler-Lehman subtree encoding (concatenated per-level
         label histograms, L2-normalised). Requires the NEIGHBOR_SITES card.
+      - 'PC': Point and pair correlation functions of the cluster expansion.
+        Pair correlations are computed for the neighbor shells from the
+        first (nearest neighbors) up to the pc_shells-th. The first shell
+        is given by the NEIGHBOR_SITES card (required). The second and
+        further shells are taken from the optional cards PC_SHELL_2_SITES,
+        PC_SHELL_3_SITES, ... if present, and otherwise from the graph
+        distance on the bond graph.
     - weight (float, optional): Weight to use in (modified) neighbor atom encoding (default is 0).
     - wl_h (int, optional): Number of WL label-refinement iterations for 'WL' encoding (default is 1).
+    - pc_shells (int, optional): Number of pair shells for 'PC' encoding (default is 1).
     - use_dimension_reduction (bool): Whether to apply dimension reduction after encoding (default is False).
     - reduction_method (str): Method for dimension reduction ('PCA' or 'AUTOENCODER').
     - reduction_params (dict): Parameters for dimension reduction (default is None).
@@ -133,7 +141,7 @@ def encode_options(encode="OH", weight=0, wl_h=1, use_dimension_reduction=False,
     num_atom_types = len(atom_types)
     
     # Define neighbor_sites only if needed
-    if encode in ["NA", "NAmod", "WL"]:
+    if encode in ["NA", "NAmod", "WL", "PC"]:
         neighbor_sites_data = read_card("apx.in", "NEIGHBOR_SITES")
         neighbor_sites = [list(map(int, line.split())) for line in neighbor_sites_data]
 
@@ -191,7 +199,7 @@ def encode_options(encode="OH", weight=0, wl_h=1, use_dimension_reduction=False,
         Initial labels are the atom species; each WL iteration replaces the
         label of a site by a compressed label of (own label, sorted multiset
         of neighbour labels). The feature vector is the concatenation of the
-        per-level label histograms (levels 0..wl_h), L2-normalised per row,
+        per-level label histograms (levels 0, ..., wl_h), L2-normalised per row,
         so that the linear kernel <phi_x, phi_y> equals the cosine-normalised
         WL subtree kernel. The encoding is invariant under lattice symmetry
         operations (translations, rotations, mirrors) because it only counts
@@ -242,6 +250,123 @@ def encode_options(encode="OH", weight=0, wl_h=1, use_dimension_reduction=False,
         phi_candidates /= norms[:, None]
         print(f"(apx) WL encoding completed. Feature dimension: {phi_candidates.shape[1]} "
               f"(levels: {[b.shape[1] for b in blocks]})", flush=True)
+        return phi_candidates
+
+    def pair_correlation():
+        """Perform point + pair correlation-function (PC) encoding.
+
+        Cluster-expansion correlation functions restricted to point and pair
+        clusters. Site basis functions are the standard trigonometric set
+        for M species (as in icet): for k = 1, ..., M-1,
+            phi_k(s) = -cos(2 pi ceil(k/2) s / M)   (k odd)
+            phi_k(s) = -sin(2 pi (k/2) s / M)       (k even)
+        with s = 0, ..., M-1 the species index (alphabetical order).
+        For each pair shell d = 1, ..., pc_shells and each pair (a <= b) of basis
+        functions the feature is the average of phi_a(s_i) phi_b(s_j) over
+        all ordered site pairs (i, j) of the shell. Columns that are
+        constant over the candidate pool (e.g. point correlations at fixed
+        composition) are removed.
+
+        Definition of the pair shells (two modes):
+          * explicit shells: if apx.in contains the cards PC_SHELL_2_SITES,
+            PC_SHELL_3_SITES, ... (same format as NEIGHBOR_SITES: one line
+            per site listing the sites of that shell, "0" for none), shell 1
+            is NEIGHBOR_SITES and shell d is PC_SHELL_d_SITES. Use this to
+            give geometric neighbour shells (2nd, 3rd, ... neighbours). A
+            site listed more than once (periodic images in a small cell) is
+            counted with that multiplicity.
+          * graph-distance shells (default, no extra card): shell d consists
+            of the site pairs at graph distance d on the bond graph given by
+            NEIGHBOR_SITES. These coincide with the geometric neighbour
+            shells only for some lattices and short ranges (e.g. the 16-site
+            diamond cell up to d = 4); on other lattices one graph-distance
+            shell mixes several geometric shells.
+
+        The features are invariant under the symmetry operations that map
+        the shells onto themselves (graph automorphisms). With pc_shells = 1
+        they are linearly equivalent to the counts of each bond type
+        (pairwise bond-count descriptor). Sites are not distinguished by
+        symmetry class: on lattices with inequivalent sites the features are
+        lattice averages and coarser than a full cluster expansion.
+        """
+        M = num_atom_types
+        s = np.empty((num_candidates, num_sites), dtype=np.int64)
+        for j, atom_type in enumerate(atom_types):
+            s[x_candidates == atom_type] = j
+
+        # ---- pair shells: list of (num_sites x num_sites) weight matrices
+        explicit = {}
+        for d in range(2, pc_shells + 1):
+            data = read_card("apx.in", f"PC_SHELL_{d}_SITES")
+            if data:
+                explicit[d] = [[int(v) for v in line.split() if int(v) != 0] for line in data]
+        shell_mats = []
+        if explicit:
+            missing = [d for d in range(2, pc_shells + 1) if d not in explicit]
+            if missing:
+                raise ValueError(f"PC encoding: cards PC_SHELL_d_SITES given for shells {sorted(explicit)} "
+                                 f"but missing for {missing} (PC_SHELLS = {pc_shells}).")
+            print(f"(apx) Performing pair-correlation encoding (shells={pc_shells}, "
+                  f"explicit shells from NEIGHBOR_SITES and PC_SHELL_d_SITES)...", flush=True)
+            lists = {1: neighbor_sites}
+            lists.update(explicit)
+            for d in range(1, pc_shells + 1):
+                if len(lists[d]) != num_sites:
+                    raise ValueError(f"PC encoding: shell {d} has {len(lists[d])} lines, expected {num_sites} (one per site).")
+                A = np.zeros((num_sites, num_sites))
+                for i, nb in enumerate(lists[d]):
+                    for v in nb:
+                        A[i, int(v) - 1] += 1.0
+                if not np.array_equal(A, A.T):
+                    print(f"(apx) PC warning: shell {d} is not symmetric (site j listed for i but not i for j).", flush=True)
+                shell_mats.append(A)
+        else:
+            print(f"(apx) Performing pair-correlation encoding (shells={pc_shells}, graph-distance shells)...", flush=True)
+            adj = [sorted(set(int(v) - 1 for v in nb)) for nb in neighbor_sites]
+            dist = np.full((num_sites, num_sites), -1, dtype=np.int64)
+            for src in range(num_sites):
+                dist[src, src] = 0
+                frontier, d = [src], 0
+                while frontier:
+                    d += 1
+                    nxt = []
+                    for u in frontier:
+                        for w in adj[u]:
+                            if dist[src, w] < 0:
+                                dist[src, w] = d
+                                nxt.append(w)
+                    frontier = nxt
+            for d in range(1, pc_shells + 1):
+                shell_mats.append((dist == d).astype(float))
+
+        # Site basis functions evaluated on all candidates
+        basis = []
+        for k in range(1, M):
+            if k % 2 == 1:
+                table = -np.cos(2.0 * np.pi * ((k + 1) // 2) * np.arange(M) / M)
+            else:
+                table = -np.sin(2.0 * np.pi * (k // 2) * np.arange(M) / M)
+            basis.append(table[s])                         # (n, num_sites)
+
+        cols, names = [], []
+        for a in range(M - 1):                             # point clusters
+            cols.append(basis[a].mean(axis=1)); names.append(f"point[{a+1}]")
+        for d, A in enumerate(shell_mats, start=1):        # pair clusters
+            n_pairs = A.sum()
+            if n_pairs == 0:
+                print(f"(apx) PC: no site pairs in shell {d}; shell skipped.", flush=True)
+                continue
+            nb_sum = [b @ A.T for b in basis]              # sum of phi over the shell-d sites of each site
+            for a in range(M - 1):
+                for b in range(a, M - 1):
+                    cols.append((basis[a] * nb_sum[b]).sum(axis=1) / n_pairs)
+                    names.append(f"pair[d={d};{a+1},{b+1}]")
+        phi_candidates = np.stack(cols, axis=1)
+        keep = phi_candidates.std(axis=0) > 1e-10
+        dropped = [n for n, k in zip(names, keep) if not k]
+        phi_candidates = phi_candidates[:, keep]
+        print(f"(apx) PC encoding completed. Feature dimension: {phi_candidates.shape[1]} "
+              f"(dropped constant columns: {dropped})", flush=True)
         return phi_candidates
 
     def apply_dimension_reduction(features, method, params):
@@ -335,8 +460,10 @@ def encode_options(encode="OH", weight=0, wl_h=1, use_dimension_reduction=False,
         result = modified_neighbor_atom()
     elif encode == "WL":
         result = weisfeiler_lehman()
+    elif encode == "PC":
+        result = pair_correlation()
     else:
-        raise ValueError("Invalid option. Choose 'OH', 'NA', 'NAmod', or 'WL'.")
+        raise ValueError("Invalid option. Choose 'OH', 'NA', 'NAmod', 'WL', or 'PC'.")
 
     # Apply dimension reduction if requested
     if use_dimension_reduction and reduction_method and reduction_params:
